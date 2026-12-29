@@ -39,15 +39,22 @@ def fit(x, h, trend):
     return drift, {k: drift + v * now * math.sqrt(h) for k, v in zq.items()}, phi
 
 
+def scale(past):
+    """과거에 범위를 벗어난 정도만큼 범위를 넓히는 배수. 그 시점에 이미 결과가 나온 시험만 쓴다."""
+    return max(1.0, min(2.5, quant(past, .8))) if len(past) >= 12 else 1.0
+
+
 def backtest(x, h, trend):
     """그 시점까지의 자료만 쓰는 과거 시험. 7일 간격."""
-    n = inb = hit = tot = 0
+    n = inb = hit = tot = 0; past = []
     for e in range(260, len(x) - h, 7):
         dr, q, _ = fit(x[:e + 1], h, trend); real = x[e + h] - x[e]
-        n += 1; inb += q["lo80"] <= real <= q["hi80"]
+        c = scale([s for t, s in past if t + h <= e]); mid = q["mid"]
+        side = (q["hi80"] if real >= mid else q["lo80"]) - mid; past.append((e, (real - mid) / side if side else 9))
+        n += 1; inb += mid + c * (q["lo80"] - mid) <= real <= mid + c * (q["hi80"] - mid)
         sig = dr if trend else x[e] - x[e - h]
         if sig and real: tot += 1; hit += (sig > 0) == (real > 0)
-    return {"n": n, "in80": round(inb / n, 3), "dir": round(hit / tot, 3) if tot else None, "eff": max(1, n * 7 // h)} if n >= 20 else None
+    return {"n": n, "in80": round(inb / n, 3), "dir": round(hit / tot, 3) if tot else None, "eff": max(1, n * 7 // h), "scale": round(scale([s for _, s in past]), 3)} if n >= 20 else None
 
 
 def make(name, series, trend=False):
@@ -56,6 +63,7 @@ def make(name, series, trend=False):
     out = {"last": d[-1][1], "day": d[-1][0] * 86400, "trend": trend, "n": len(x), "h": {}}
     for h in HOR:
         dr, q, phi = fit(x, h, trend); bt = backtest(x, h, trend); edge = False
+        if bt: q = {k: q["mid"] + bt["scale"] * (v - q["mid"]) for k, v in q.items()}
         if bt and bt["dir"]: edge = bt["dir"] - .5 > 1.64 * .5 / math.sqrt(bt["eff"])
         out["h"][str(h)] = {**{k: float(f"{math.exp(x[-1] + v):.6g}") for k, v in q.items()}, "phi": round(phi, 2), "bt": bt, "edge": edge}
     out["hist"] = [[a * 86400, float(f"{b:.6g}")] for a, b in d[-75:]]

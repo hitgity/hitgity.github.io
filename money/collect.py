@@ -1,7 +1,7 @@
 """세계 자금 흐름 현황판 수집기. 파이썬 기본 기능만 쓰고 인증키가 필요 없다.
 사용법: python collect.py <저장 폴더>
 실패한 자료는 이전 값을 그대로 두고 status에 이유를 남긴다."""
-import csv, datetime as dt, html.parser, io, json, os, re, sys, time, urllib.parse, urllib.request
+import csv, datetime as dt, html.parser, io, json, os, random, re, sys, time, urllib.parse, urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import forecast
@@ -10,6 +10,10 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else "data"
 PATH = os.path.join(OUT, "latest.json")
 NOW = dt.datetime.now(dt.timezone.utc)
 UA = {"User-Agent": "money-flow-dashboard/1.0 (+https://hitgity.github.io/money/)"}
+
+
+class Partial(Exception):
+    """일부만 받음: 받은 것은 저장하고 나머지는 다음 실행에 다시 받는다."""
 
 
 def get(url, tries=3, wait=5):
@@ -102,29 +106,28 @@ CHOKE = {"chokepoint6": "호르무즈", "chokepoint1": "수에즈", "chokepoint4
 
 
 def portwatch(d):
-    """IMF 포트워치: 해협별 하루 통과 선박. 기준은 2025년 평균."""
+    """IMF 포트워치: 해협별 하루 통과 선박. 기준은 2025년 평균. 이용자가 몰리면 자주 거절되므로 받은 것부터 저장한다."""
     base = "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/arcgis/rest/services/Daily_Chokepoints_Data/FeatureServer/0/query?"
-    old = {c["id"]: c for c in d.get("choke", [])}
+    have = {c["id"]: c for c in d.get("choke", [])}; stop = time.time() + 480; today = NOW.strftime("%Y-%m-%d")
     def q(**k):
-        for i in range(4):
-            j = json.loads(get(base + urllib.parse.urlencode({**k, "f": "json"})))
+        while True:
+            j = json.loads(get(base + urllib.parse.urlencode({**k, "returnGeometry": "false", "f": "json"})))
             if "features" in j: return [f["attributes"] for f in j["features"]]
-            time.sleep(65)
-        raise RuntimeError(str(j.get("error", ""))[:120])
-    out = []
-    for cid, name in CHOKE.items():
-        rows = q(where=f"portid='{cid}'", outFields="date,n_total", orderByFields="date DESC", resultRecordCount=30)
-        if len(rows) < 7: raise RuntimeError(name + " 자료 부족")
-        fmt = lambda v: v[:10] if isinstance(v, str) else dt.datetime.fromtimestamp(v / 1000, dt.timezone.utc).date().isoformat()
-        rows = sorted(((fmt(r["date"]), r["n_total"] or 0) for r in rows), reverse=True)
-        b = old.get(cid, {}).get("base")
-        if not b:
-            st = json.dumps([{"statisticType": "avg", "onStatisticField": "n_total", "outStatisticFieldName": "a"}])
-            b = round(q(where=f"portid='{cid}' AND year=2025", outStatistics=st)[0]["a"], 1)
-        out.append({"id": cid, "name": name, "date": rows[0][0], "n7": round(sum(r[1] for r in rows[:7]) / 7, 1), "base": b,
-                    "series": [[a, n] for a, n in reversed(rows)]})
-        time.sleep(8)
-    d["choke"] = out
+            if time.time() > stop: raise Partial(str(j.get("error", ""))[:90])
+            time.sleep(random.uniform(20, 50))
+    fmt = lambda v: v[:10] if isinstance(v, str) else dt.datetime.fromtimestamp(v / 1000, dt.timezone.utc).date().isoformat()
+    try:
+        for cid, name in CHOKE.items():
+            c = have.get(cid, {})
+            if c.get("got") != today:
+                rows = sorted(((fmt(r["date"]), r["n_total"] or 0) for r in q(where=f"portid='{cid}'", outFields="date,n_total", orderByFields="date DESC", resultRecordCount=30)), reverse=True)
+                if len(rows) < 7: raise RuntimeError(name + " 자료 부족")
+                have[cid] = c = {"id": cid, "name": name, "date": rows[0][0], "n7": round(sum(r[1] for r in rows[:7]) / 7, 1), "base": c.get("base"), "got": today, "series": [[a, n] for a, n in reversed(rows)]}
+            if not c.get("base"):
+                st = json.dumps([{"statisticType": "avg", "onStatisticField": "n_total", "outStatisticFieldName": "a"}])
+                c["base"] = round(q(where=f"portid='{cid}' AND year=2025", outStatistics=st)[0]["a"], 1)
+    finally:
+        d["choke"] = [have[c] for c in CHOKE if c in have]
 
 
 TRADE = {156: [842, 392, 410, 276, 699, 704], 842: [156, 392, 410, 276, 484, 124], 410: [156, 392, 842, 704], 276: [156, 842, 826, 251],
@@ -151,31 +154,32 @@ def comtrade(d):
 
 
 def mmf(d):
-    t = re.sub(r"<[^>]+>", " ", get("https://www.ici.org/research/stats/mmf")); t = " ".join(t.split())
-    m = re.search(r"to \$([\d.]+) trillion for the (?:week|[\w-]+ period) ended \w+, (\w+ \d+)", t)
-    if not m: raise RuntimeError("문장 모양이 바뀐 듯함")
-    d["mmf"] = {"value": float(m[1]), "date": m[2]}
+    """미국 금융조사국(OFR): 단기자금펀드 총자산. 월간. 이미 가진 값보다 새로울 때만 바꾼다."""
+    r = json.loads(get("https://data.financialresearch.gov/v1/series/timeseries?mnemonic=MMF-MMF_TOT_TOT-M"))
+    day, v = [x for x in r if x[1]][-1]; v = round(float(v) / 1e12, 2)
+    if not 4 < v < 20: raise RuntimeError(f"값이 이상함({v})")
+    if day > MANUAL_MMF["date"]: d["mmf"] = {"value": v, "date": day}
+    else: d["mmf"] = MANUAL_MMF
 
 
-TOPICS = [("중동·호르무즈", '"Strait of Hormuz"'), ("쿠바", '(Cuba strike OR Havana)'), ("관세·무역", '(tariffs OR "export controls")'),
-          ("금리·부채", '("bond yields" OR "sovereign debt")'), ("AI 투자", '("AI bubble" OR "AI bonds" OR "chip stocks")')]
+MANUAL_MMF = {"value": 8.08, "date": "2026-12-23"}   # 미국 자산운용협회 발표를 사람이 확인한 값
+TOPICS = [("중동·호르무즈", "호르무즈|이란|중동|유조선|유가|이스라엘"), ("쿠바", "쿠바|아바나"), ("관세·무역", "관세|무역|수출|통상"), ("금리·부채", "금리|연준|국채|부채|환율|달러"),
+          ("코인", "비트코인|코인|가상자산|이더리움|암호화폐"), ("증시·AI 투자", "증시|코스피|나스닥|뉴욕|반도체|AI|주가")]
 
 
 def news(d):
-    """GDELT: 주제별 최근 하루 한국어 기사 제목"""
-    out = []
-    for name, q in TOPICS:
-        u = "https://api.gdeltproject.org/api/v2/doc/doc?" + urllib.parse.urlencode(
-            {"query": q + " sourcelang:korean", "mode": "artlist", "maxrecords": 12, "format": "json", "timespan": "1d", "sort": "hybridrel"})
-        time.sleep(6)
-        items, seen = [], set()
-        for a in json.loads(get(u, wait=15) or "{}").get("articles", []):
-            key = a["title"][:18]
-            if key in seen or not a["url"].startswith("http"): continue
-            seen.add(key); items.append({"title": a["title"][:120], "url": a["url"], "src": a.get("domain", ""), "t": a.get("seendate", "")})
-        if items: out.append({"topic": name, "items": items[:4]})
-    if not out: raise RuntimeError("기사 없음")
-    d["news"] = out
+    """GDELT: 최근 하루 한국어 기사 제목을 한 번에 받아 제목으로 주제를 나눈다."""
+    q = '("Strait of Hormuz" OR tariffs OR "bond yields" OR "interest rates" OR "stock market" OR bitcoin OR Cuba) sourcelang:korean'
+    u = "https://api.gdeltproject.org/api/v2/doc/doc?" + urllib.parse.urlencode({"query": q, "mode": "artlist", "maxrecords": 200, "format": "json", "timespan": "1d", "sort": "datedesc"})
+    L = json.loads(get(u, tries=5, wait=20) or "{}").get("articles", []); out = {n: [] for n, _ in TOPICS}; seen = set()
+    for a in L:
+        t = " ".join(a["title"].split()); key = re.sub(r"\W", "", t)[:14]
+        if key in seen or not a["url"].startswith("http"): continue
+        n = next((n for n, w in TOPICS if re.search(w, t)), None)
+        if n and len(out[n]) < 4: seen.add(key); out[n].append({"title": t[:120], "url": a["url"], "src": a.get("domain", ""), "t": a.get("seendate", "")})
+    d_ = [{"topic": n, "items": v} for n, v in out.items() if v]
+    if not d_: raise RuntimeError("기사 없음")
+    d["news"] = d_
 
 
 def llama(d):
@@ -273,7 +277,7 @@ def predict(d):
                 f.write(json.dumps({"k": k, "day": v["day"], "last": v["last"], "h": {h: [q["lo80"], q["hi80"], q["mid"]] for h, q in v["h"].items()}}) + "\n")
 
 
-JOBS = [("kraken", kraken, 0), ("poly", poly, 0.4), ("llama", llama, 5), ("dvol", dvol, 5), ("cot", cot, 20), ("liquidity", liquidity, 20), ("predict", predict, 22), ("news", news, 0.9), ("ecb", ecb, 5), ("fred", fred, 11), ("mmf", mmf, 20), ("tic", tic, 20),
+JOBS = [("kraken", kraken, 0), ("poly", poly, 0.4), ("llama", llama, 5), ("dvol", dvol, 5), ("cot", cot, 20), ("liquidity", liquidity, 20), ("predict", predict, 22), ("news", news, 0.9), ("ecb", ecb, 5), ("fred", fred, 11), ("mmf", mmf, 40), ("tic", tic, 20),
         ("portwatch", portwatch, 20), ("comtrade", comtrade, 24 * 7)]
 
 
@@ -286,7 +290,7 @@ def main():
         s = st.setdefault(name, {})
         age = (NOW - dt.datetime.fromisoformat(s["at"].replace("Z", "+00:00"))).total_seconds() / 3600 if s.get("at") else 1e9
         tried = (NOW - dt.datetime.fromisoformat(s["tried"].replace("Z", "+00:00"))).total_seconds() / 3600 if s.get("tried") else 1e9
-        if age < hours or (not s.get("ok", True) and tried < min(hours, 3)): continue
+        if age < hours or (not s.get("ok", True) and tried < min(hours, 0.9)): continue
         trial = json.loads(json.dumps(d)); s["tried"] = iso
         try:
             fn(trial)
@@ -294,6 +298,9 @@ def main():
                 if k != "status": d[k] = trial[k]
             s.update(ok=True, at=iso, msg="")
         except Exception as e:
+            if isinstance(e, Partial):
+                for k in trial:
+                    if k != "status": d[k] = trial[k]
             s.update(ok=False, msg=f"{type(e).__name__}: {e}"[:160])
         print(name, s.get("ok"), s.get("msg", ""))
     d["updated"] = iso
