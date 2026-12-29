@@ -41,7 +41,7 @@ function initGlobe(land) {
   for (let i = 0; i < N; i++) { const p = V(land[2 * i + 1], land[2 * i], 1.001); o.position.copy(p); o.lookAt(p.clone().multiplyScalar(2)); o.updateMatrix(); dot.setMatrixAt(i, o.matrix); }
   globe.add(dot);
   G = { ren, globe, scene, cam, ctl, arcs: new Map(), pins: [], group: new T.Group(), want: null }; scene.add(G.group);
-  const fit = () => { const w = box.clientWidth, h = box.clientHeight; ren.setSize(w, h, false); cam.aspect = w / h; G.dist = 3.75 * Math.max(1, 1 / cam.aspect); cam.setViewOffset(w, h, 0, -h * .035, w, h); cam.updateProjectionMatrix(); cam.position.setLength(G.dist * (G.z || 1)); };
+  const fit = () => { const w = box.clientWidth, h = box.clientHeight; ren.setSize(w, h, false); cam.aspect = w / h; G.dist = 3.75 * Math.max(1, 1 / cam.aspect); G.lift = () => cam.setViewOffset(w, h, 0, h * (G.z && G.z < 1 ? .045 : -.035), w, h); G.lift(); cam.updateProjectionMatrix(); cam.position.setLength(G.dist * (G.z || 1)); };
   cam.position.copy(V(25, -90, 3.4)); fit(); new ResizeObserver(fit).observe(box);
   ctl.addEventListener('start', () => { G.want = null; G.hold = performance.now(); });
   let last = 0, tick = 0, time = 0;
@@ -228,7 +228,7 @@ let consWas = null;
 function show(move) {
   const L = LAYERS[layer](), ch = layer === 'cast';
   $('#chart').hidden = !ch; $('#globe').style.visibility = $('#labels').style.visibility = ch ? 'hidden' : ''; $('#pause').hidden = ch || !G; if (ch) L.chart ? fan(L.chart) : $('#chart').replaceChildren();
-  if (G) { G.globe.visible = !L.cons; G.z = L.cons ? .92 : 1; G.cam.position.setLength(G.dist * G.z); if (consWas !== !!L.cons) { consWas = !!L.cons; G.arcs.forEach(a => a.mesh.visible = false); } }
+  if (G) { G.globe.visible = !L.cons; G.z = L.cons ? .92 : 1; G.cam.position.setLength(G.dist * G.z); G.lift(); if (consWas !== !!L.cons) { consWas = !!L.cons; G.arcs.forEach(a => a.mesh.visible = false); } }
   document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.l === layer));
   $('#head').textContent = L.head; $('#sub').textContent = L.sub; $('#note').textContent = L.note; $('#replay').hidden = !L.replay;
   $('#legend').replaceChildren(...L.legend.flatMap(([c, t], i) => { const s = el('i'); s.style.background = COL[c]; return [i ? el('br') : '', s, t]; }));
