@@ -2,6 +2,7 @@
 스테이블코인 공급처럼 추세가 이어지는 자료만 과거에서 배운 만큼 추세를 반영한다. 모든 예측은 과거 시험과 실전 채점을 거친다."""
 import math
 
+VER = 2   # 계산 방식이 바뀌면 올린다. 실전 채점은 같은 방식끼리만 한다.
 LAM, HOR = 0.97, (14, 28)
 Q = {"lo80": .10, "lo50": .25, "mid": .5, "hi50": .75, "hi80": .90}
 
@@ -74,6 +75,7 @@ def score(log, prices):
     """만기가 지난 실전 예측 채점. prices: 이름 → {날짜번호: 값}"""
     r = {}
     for f in log:
+        if f.get("ver", 1) != VER: continue
         for h, q in f["h"].items():
             v = prices.get(f["k"], {}).get(f["day"] // 86400 + int(h))
             if v is None: continue

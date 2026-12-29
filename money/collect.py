@@ -269,12 +269,12 @@ def predict(d):
     if "BTC" not in F: raise RuntimeError("예측할 자료 부족")
     p = os.path.join(OUT, "forecasts.jsonl"); log = [json.loads(x) for x in open(p, encoding="utf-8")] if os.path.exists(p) else []
     prices = {k: dict(forecast.daily(v)) for k, v in S.items()}
-    d["forecast"] = {"at": NOW.strftime("%Y-%m-%d"), "f": F, "live": forecast.score(log, prices)}
-    seen = {(x["k"], x["day"]) for x in log}
+    d["forecast"] = {"ver": forecast.VER, "at": NOW.strftime("%Y-%m-%d"), "f": F, "live": forecast.score(log, prices)}
+    seen = {(x["k"], x["day"]) for x in log if x.get("ver", 1) == forecast.VER}
     with open(p, "a", encoding="utf-8") as f:
         for k, v in F.items():
             if (k, v["day"]) not in seen:
-                f.write(json.dumps({"k": k, "day": v["day"], "last": v["last"], "h": {h: [q["lo80"], q["hi80"], q["mid"]] for h, q in v["h"].items()}}) + "\n")
+                f.write(json.dumps({"ver": forecast.VER, "k": k, "day": v["day"], "last": v["last"], "h": {h: [q["lo80"], q["hi80"], q["mid"]] for h, q in v["h"].items()}}) + "\n")
 
 
 JOBS = [("kraken", kraken, 0), ("poly", poly, 0.4), ("llama", llama, 5), ("dvol", dvol, 5), ("cot", cot, 20), ("liquidity", liquidity, 20), ("predict", predict, 22), ("news", news, 0.9), ("ecb", ecb, 5), ("fred", fred, 11), ("mmf", mmf, 40), ("tic", tic, 20),
@@ -290,6 +290,8 @@ def main():
         s = st.setdefault(name, {})
         age = (NOW - dt.datetime.fromisoformat(s["at"].replace("Z", "+00:00"))).total_seconds() / 3600 if s.get("at") else 1e9
         tried = (NOW - dt.datetime.fromisoformat(s["tried"].replace("Z", "+00:00"))).total_seconds() / 3600 if s.get("tried") else 1e9
+        if os.environ.get("RETRY_NOW"): tried = 1e9   # 손으로 실행하면 실패했던 자료를 바로 다시 받는다
+        if name == "predict" and d.get("forecast", {}).get("ver") != forecast.VER: age = tried = 1e9
         if age < hours or (not s.get("ok", True) and tried < min(hours, 0.9)): continue
         trial = json.loads(json.dumps(d)); s["tried"] = iso
         try:
