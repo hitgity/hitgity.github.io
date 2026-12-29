@@ -108,7 +108,7 @@ CHOKE = {"chokepoint6": "호르무즈", "chokepoint1": "수에즈", "chokepoint4
 def portwatch(d):
     """IMF 포트워치: 해협별 하루 통과 선박. 기준은 2025년 평균. 이용자가 몰리면 자주 거절되므로 받은 것부터 저장한다."""
     base = "https://services9.arcgis.com/weJ1QsnbMYJlCHdG/arcgis/rest/services/Daily_Chokepoints_Data/FeatureServer/0/query?"
-    have = {c["id"]: c for c in d.get("choke", [])}; stop = time.time() + 480; today = NOW.strftime("%Y-%m-%d")
+    have = {c["id"]: c for c in d.get("choke", [])}; stop = time.time() + 180; today = NOW.strftime("%Y-%m-%d")
     def q(**k):
         while True:
             j = json.loads(get(base + urllib.parse.urlencode({**k, "returnGeometry": "false", "f": "json"})))
