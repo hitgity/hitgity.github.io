@@ -32,6 +32,7 @@ jobs:
       - name: 저장
         run: |
           cd out
-          git add latest.json history
+          git add -A latest.json history
+          [ -f forecasts.jsonl ] && git add forecasts.jsonl
           git diff --cached --quiet || git commit -qm "데이터 $(TZ=Asia/Seoul date '+%F %H:%M')"
           git push origin HEAD:money-data

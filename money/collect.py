@@ -3,6 +3,9 @@
 실패한 자료는 이전 값을 그대로 두고 status에 이유를 남긴다."""
 import csv, datetime as dt, html.parser, io, json, os, re, sys, time, urllib.parse, urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import forecast
+
 OUT = sys.argv[1] if len(sys.argv) > 1 else "data"
 PATH = os.path.join(OUT, "latest.json")
 NOW = dt.datetime.now(dt.timezone.utc)
@@ -175,7 +178,102 @@ def news(d):
     d["news"] = out
 
 
-JOBS = [("kraken", kraken, 0), ("news", news, 0.9), ("ecb", ecb, 5), ("fred", fred, 11), ("mmf", mmf, 20), ("tic", tic, 20),
+def llama(d):
+    """디파이라마: 스테이블코인 발행량과 체인별 이동, 탈중앙 거래소 거래액"""
+    L = [c for c in json.loads(get("https://stablecoins.llama.fi/stablecoins?includePrices=false"))["peggedAssets"] if c.get("pegType") == "peggedUSD"]
+    g = lambda c, k: float((c.get(k) or {}).get("peggedUSD") or 0)
+    K = ("circulating", "circulatingPrevDay", "circulatingPrevWeek", "circulatingPrevMonth")
+    tot = [sum(g(c, k) for c in L) for k in K]
+    if not 5e10 < tot[0] < 5e12: raise RuntimeError("발행량 합계가 이상함")
+    ch = {}
+    for c in L:
+        for n, v in (c.get("chainCirculating") or {}).items():
+            a = ch.setdefault(n, [0, 0, 0])
+            for i, k in enumerate(("current", "circulatingPrevWeek", "circulatingPrevMonth")): a[i] += g(v, k)
+    m = lambda v: [round(x / 1e6, 1) for x in v]
+    d["stable"] = {"total": m(tot), "coins": [[c["symbol"], *m([g(c, k) for k in K])] for c in sorted(L, key=lambda c: -g(c, K[0]))[:8]],
+                   "chains": [[n, *m(v)] for n, v in sorted(ch.items(), key=lambda t: -t[1][0])[:12]]}
+    x = json.loads(get("https://api.llama.fi/overview/dexs?excludeTotalDataChart=true&excludeTotalDataChartBreakdown=true"))
+    d["dex"] = {"d7": round(x["total7d"] / 1e6), "chg7": x.get("change_7d"), "d30": round(x["total30d"] / 1e6), "chg30": x.get("change_1m")}
+
+
+TERMS = r"fed\b|interest rate|bitcoin|ethereum|recession|inflation|iran|hormuz|cuba|tariff|taiwan|crude|oil|gold|s&p|china|ceasefire|shutdown"
+
+
+def poly(d):
+    """폴리마켓 공개 자료: 거래가 많은 경제·지정학 시장의 확률(읽기만 함)"""
+    L = json.loads(get("https://gamma-api.polymarket.com/markets?active=true&closed=false&order=volume24hr&ascending=false&limit=100"))
+    out, vol = [], 0
+    for m in L:
+        vol += float(m.get("volume24hr") or 0)
+        if not re.search(TERMS, m["question"], re.I) or re.search(r"\bvs\b|up or down", m["question"], re.I): continue
+        try: p = float(json.loads(m["outcomePrices"])[0])
+        except (KeyError, ValueError, IndexError, TypeError): continue
+        out.append({"q": m["question"], "p": p, "wk": m.get("oneWeekPriceChange"), "v": round(float(m.get("volume24hr") or 0)), "end": (m.get("endDate") or "")[:10]})
+    if not L: raise RuntimeError("시장 없음")
+    d["poly"] = {"top100": round(vol), "rows": out[:14]}
+
+
+COT = {"13874A": "S&P 500", "043602": "미국 10년 국채", "097741": "엔", "099741": "유로", "133741": "비트코인", "098662": "달러지수"}
+
+
+def cot(d):
+    """미국 선물위원회 주간 보고서: 자산운용사와 헤지펀드의 순포지션(계약 수)"""
+    q = urllib.parse.urlencode({"$select": "report_date_as_yyyy_mm_dd,cftc_contract_market_code,open_interest_all,asset_mgr_positions_long,asset_mgr_positions_short,lev_money_positions_long,lev_money_positions_short",
+        "$where": "cftc_contract_market_code in(" + ",".join(f"'{c}'" for c in COT) + ")", "$order": "report_date_as_yyyy_mm_dd DESC", "$limit": 60})
+    by = {}
+    for r in json.loads(get("https://publicreporting.cftc.gov/resource/gpe5-46if.json?" + q)):
+        n = lambda k: int(float(r.get(k) or 0))
+        by.setdefault(r["cftc_contract_market_code"].strip(), []).append([r["report_date_as_yyyy_mm_dd"][:10], n("open_interest_all"),
+            n("asset_mgr_positions_long") - n("asset_mgr_positions_short"), n("lev_money_positions_long") - n("lev_money_positions_short")])
+    rows = [[COT[c], *v[0], v[0][2] - v[1][2], v[0][3] - v[1][3]] for c, v in by.items() if len(v) > 1 and c in COT]
+    if len(rows) < 3: raise RuntimeError("보고서 자료 부족")
+    d["cot"] = rows
+
+
+def liquidity(d):
+    """연준 순유동성 = 연준 자산 - 재무부 계좌 - 역레포 (10억 달러)"""
+    start = (NOW - dt.timedelta(days=150)).date(); S = {}
+    for k, div in (("WALCL", 1000), ("WTREGEN", 1000), ("RRPONTSYD", 1)):
+        S[k] = {r[0]: float(r[1]) / div for r in list(csv.reader(io.StringIO(get(f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={k}&cosd={start}"))))[1:] if len(r) > 1 and r[1] not in ("", ".")}
+        time.sleep(1)
+    out = []
+    for day, v in S["WALCL"].items():
+        t = S["WTREGEN"].get(day); rr = [S["RRPONTSYD"][x] for x in sorted(S["RRPONTSYD"]) if x <= day]
+        if t is not None and rr: out.append([day, round(v - t - rr[-1], 1)])
+    if len(out) < 6: raise RuntimeError("자료 부족")
+    d["liq"] = out[-20:]
+
+
+def dvol(d):
+    a, b = int((NOW - dt.timedelta(days=3)).timestamp() * 1000), int(NOW.timestamp() * 1000); d["dvol"] = {}
+    for c in ("BTC", "ETH"):
+        d["dvol"][c] = json.loads(get(f"https://www.deribit.com/api/v2/public/get_volatility_index_data?currency={c}&start_timestamp={a}&end_timestamp={b}&resolution=3600"))["result"]["data"][-1][4]
+
+
+def predict(d):
+    """하루 한 번 2주·4주 예측을 만들고 기록한다."""
+    S = {}
+    for k, (pair, inv) in {"BTC": ("XBTUSD", 0), "ETH": ("ETHUSD", 0), "GOLD": ("PAXGUSD", 0), "EUR": ("EURUSD", 0), "JPY": ("USDJPY", 0)}.items():
+        j = json.loads(get(f"https://api.kraken.com/0/public/OHLC?pair={pair}&interval=1440"))
+        rows = next(v for n, v in j["result"].items() if n != "last")[:-1]
+        S[k] = [[int(r[0]), float(r[4])] for r in rows]; time.sleep(1.2)
+    j = json.loads(get(f"https://api.frankfurter.dev/v1/{(NOW - dt.timedelta(days=720)).date()}..?base=USD&symbols=KRW"))
+    S["KRW"] = [[day_ts(x), r["KRW"]] for x, r in sorted(j["rates"].items())]
+    S["STABLE"] = [[int(r["date"]), float(r["totalCirculatingUSD"]["peggedUSD"]) / 1e9] for r in json.loads(get("https://stablecoins.llama.fi/stablecoincharts/all")) if (r.get("totalCirculatingUSD") or {}).get("peggedUSD")][-730:]
+    F = {k: forecast.make(k, v, k == "STABLE") for k, v in S.items()}; F = {k: v for k, v in F.items() if v}
+    if "BTC" not in F: raise RuntimeError("예측할 자료 부족")
+    p = os.path.join(OUT, "forecasts.jsonl"); log = [json.loads(x) for x in open(p, encoding="utf-8")] if os.path.exists(p) else []
+    prices = {k: dict(forecast.daily(v)) for k, v in S.items()}
+    d["forecast"] = {"at": NOW.strftime("%Y-%m-%d"), "f": F, "live": forecast.score(log, prices)}
+    seen = {(x["k"], x["day"]) for x in log}
+    with open(p, "a", encoding="utf-8") as f:
+        for k, v in F.items():
+            if (k, v["day"]) not in seen:
+                f.write(json.dumps({"k": k, "day": v["day"], "last": v["last"], "h": {h: [q["lo80"], q["hi80"], q["mid"]] for h, q in v["h"].items()}}) + "\n")
+
+
+JOBS = [("kraken", kraken, 0), ("poly", poly, 0.4), ("llama", llama, 5), ("dvol", dvol, 5), ("cot", cot, 20), ("liquidity", liquidity, 20), ("predict", predict, 22), ("news", news, 0.9), ("ecb", ecb, 5), ("fred", fred, 11), ("mmf", mmf, 20), ("tic", tic, 20),
         ("portwatch", portwatch, 20), ("comtrade", comtrade, 24 * 7)]
 
 
