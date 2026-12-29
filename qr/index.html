@@ -376,10 +376,83 @@ $('rest').value=st.rest;$('rest').onchange=e=>{st.rest=+e.target.value;lastAdd=D
 /* ---------- 글자로 읽기: 사진 -> Claude가 읽음 -> 사람이 확인한 것만 저장 ---------- */
 let sample=null,ctl=null,shotUrl='';
 if(framed)(async()=>{try{const f=await window.claude?.use?.('sample');if(f&&(await f.limits()).images)sample=f}catch{}ocrShow()})();
-function ocrShow(){$('ocr').hidden=!(sample&&on);$('tip2').hidden=!sample}
+function ocrShow(){$('ocr').hidden=!(canRead()&&on);$('tip2').hidden=!canRead()}
 function closeChk(){ctl?.abort();ctl=null;asking=false;document.body.classList.remove('ask');if(on)v.play().catch(()=>{});$('chk').hidden=true;$('shot').removeAttribute('src');URL.revokeObjectURL(shotUrl)}
 function pick(k,l){$('val').value=l[k].text;$('unsure').textContent=l[k].unsure?'헷갈리는 부분: '+l[k].unsure:'';[...$('cand').children].forEach((b,i)=>b.setAttribute('aria-pressed',i===k))}
-const WHY={not_granted:'글자 읽기를 허용하지 않아서 쓸 수 없어요. 새로고침하고 허용하거나 직접 입력해 주세요.',rate_limited:'사용 한도에 걸렸어요. 잠시 뒤 다시 하거나 직접 입력해 주세요.',session_expired:'Claude에 다시 로그인해 주세요.'};
+const canRead=()=>!!sample||!framed;
+const WHY={load:'글자 인식 파일을 받지 못했어요. 인터넷을 확인하고 다시 찍거나 직접 입력해 주세요.',not_granted:'글자 읽기를 허용하지 않아서 쓸 수 없어요. 새로고침하고 허용하거나 직접 입력해 주세요.',rate_limited:'사용 한도에 걸렸어요. 잠시 뒤 다시 하거나 직접 입력해 주세요.',session_expired:'Claude에 다시 로그인해 주세요.'};
+/* 무료 글자 인식(테서랙트): Claude 밖(GitHub, 내려받은 파일)에서 쓴다. 사진은 기기 밖으로 나가지 않는다 */
+let tw=null,twBusy=Promise.resolve();
+const note=t=>{if(asking&&$('okay').hidden)$('q').textContent=t};
+function engine(){
+ return tw=tw||(async()=>{
+  if(!window.Tesseract)await new Promise((ok,no)=>{const e=document.createElement('script');e.src='https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';e.onload=ok;e.onerror=()=>no({code:'load'});document.head.append(e)});
+  return Tesseract.createWorker('eng',1,{logger:m=>note(m.status==='recognizing text'?'글자를 읽는 중이에요…':`글자 인식 준비 중 ${Math.round((m.progress||0)*100)}% (처음만 오래 걸려요)`)});
+ })().catch(e=>{tw=null;throw e?.code?e:{code:'load'}});
+}
+function words(d){ // 단어, 붙인 이웃 단어, 붙인 한 줄을 모두 후보로 만든다
+ const out=[],put=(t,c)=>{for(const x of [t,...t.split(/[:#=\/|]/)]){const y=x.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g,'');if(y)out.push({t:y,c})}};
+ for(const l of d.lines||[]){const w=l.words||[];w.forEach((a,i)=>{put(a.text,a.confidence);const b=w[i+1];if(b)put(a.text+b.text,Math.min(a.confidence,b.confidence))});if(w.length>2)put(w.map(x=>x.text).join(''),l.confidence)}
+ return out;
+}
+const DIG={O:0,o:0,Q:0,D:0,I:1,l:1,i:1,'|':1,Z:2,z:2,S:5,s:5,G:6,B:8};
+function fit(list,ex){
+ const cand=[],cut=c=>c.split(/(\s*[\/|,;]\s*|\s+)/),rows=ex.map(cut),last=rows.at(-1);
+ if(last&&last.length<16){ // 앞서 찍은 QR과 칸 수·글자 수가 같은 조각을 순서대로 맞춘다
+  const like=rows.filter(x=>x.length===last.length),used=new Set(),warn=[];
+  const parts=last.map((p,i)=>{
+   if(i%2)return p;
+   const num=like.every(x=>/^\d+$/.test(x[i])),up=like.every(x=>x[i]===x[i].toUpperCase()),lens=new Set(like.map(x=>x[i].length));
+   const hit=new Map();
+   for(const w of list){let t=w.t,fixed=false;if(!lens.has(t.length))continue;
+    if(num){t=[...t].map(k=>DIG[k]??k).join('');fixed=t!==w.t;if(!/^\d+$/.test(t))continue}
+    else{if(up)t=t.toUpperCase();if(!/^[A-Za-z0-9._-]+$/.test(t)||(/\d/.test(p)&&!/\d/.test(t)))continue}
+    const o=hit.get(t)||{t,n:0,c:0,fixed:true};o.n++;o.c=Math.max(o.c,w.c-(fixed?20:0));o.fixed=o.fixed&&fixed;hit.set(t,o)}
+   const best=[...hit.values()].filter(o=>!used.has(o.t)).sort((a,b)=>b.n*15+b.c-a.n*15-a.c);
+   if(!best[0])return null;
+   used.add(best[0].t);
+   if(best[1])warn.push(`${best[0].t} (${best[1].t}일 수도 있음)`);else if(best[0].c<85||best[0].fixed)warn.push(best[0].t);
+   return best[0].t});
+  if(parts.every(x=>x!==null))cand.push({text:parts.join(''),unsure:warn.join(', ')});
+ }
+ const m=new Map();for(const w of list)if(w.t.length>=4&&w.t.length<=60&&/\d/.test(w.t)){const o=m.get(w.t)||{n:0,c:0};o.n++;o.c=Math.max(o.c,w.c);m.set(w.t,o)}
+ const score=([t,o])=>o.n*12+o.c+Math.min(t.length,14)*3;
+ [...m].sort((a,b)=>score(b)-score(a)).slice(0,cand.length?2:4).forEach(([t,o])=>cand.push({text:t,unsure:o.c<85?'전체적으로 흐려요. 한 글자씩 확인해 주세요':/[0OQD1Il5S8B]/.test(t)?'0·O, 1·I, 5·S, 8·B를 확인해 주세요':''}));
+ return cand;
+}
+const canv=(w,h)=>{const c=document.createElement('canvas');c.width=w;c.height=h;const x=c.getContext('2d',{willReadFrequently:true});x.imageSmoothingQuality='high';return [c,x]};
+function clean(src){ // 조명 얼룩을 펴고, 글줄이 수평이 되게 돌린다
+ const W=src.width,H=src.height,[a,x]=canv(W,H);x.drawImage(src,0,0);
+ const n=18,[t,tx]=canv(n,n);{let q=a,w=W,h=H;while(w>n*4&&h>n*4){w=w>>1;h=h>>1;const [k,kx]=canv(w,h);kx.drawImage(q,0,0,w,h);q=k}tx.drawImage(q,0,0,n,n)}
+ const g=tx.getImageData(0,0,n,n),o=g.data.slice();
+ for(let y=0;y<n;y++)for(let i=0;i<n;i++){let m=1;for(let dy=-1;dy<2;dy++)for(let dx=-1;dx<2;dx++){const Y=y+dy,X=i+dx;if(Y>=0&&X>=0&&Y<n&&X<n)m=Math.max(m,o[(Y*n+X)*4+1])}const k=(y*n+i)*4;g.data[k]=g.data[k+1]=g.data[k+2]=m}
+ tx.putImageData(g,0,0);const [b,bx]=canv(W,H);bx.drawImage(t,0,0,W,H);
+ const d=x.getImageData(0,0,W,H),p=d.data,e=bx.getImageData(0,0,W,H).data,hist=new Uint32Array(256),v=new Uint8Array(W*H);
+ for(let i=0,k=0;i<p.length;i+=4,k++){v[k]=Math.min(255,p[i+1]*255/Math.max(1,e[i+1]));hist[v[k]]++}
+ let lo=0,hi=0,c=0;for(let i=0;i<256;i++){c+=hist[i];if(c<v.length*.01)lo=i+1;if(c<v.length*.6)hi=i+1}hi=Math.max(hi,lo+8);
+ for(let i=0,k=0;i<p.length;i+=4,k++)p[i]=p[i+1]=p[i+2]=Math.max(0,Math.min(255,(v[k]-lo)*255/(hi-lo)));
+ x.putImageData(d,0,0);
+ const S=300,z=S/Math.max(W,H),[q,qx]=canv(S,S);let best=0,top=-1;
+ const spin=(cx2,size,deg,img,w,h)=>{cx2.setTransform(1,0,0,1,0,0);cx2.fillStyle='#fff';cx2.fillRect(0,0,size[0],size[1]);cx2.translate(size[0]/2,size[1]/2);cx2.rotate(deg*Math.PI/180);cx2.drawImage(img,-w/2,-h/2,w,h);cx2.setTransform(1,0,0,1,0,0)};
+ const [sm,sx]=canv(W>>1,H>>1);sx.drawImage(a,0,0,sm.width,sm.height);
+ for(let deg=-14;deg<=14;deg++){spin(qx,[S,S],deg,sm,W*z,H*z);const m=qx.getImageData(40,40,S-80,S-80),N=S-80;let prev=0,sum=0,sq=0;for(let y=0;y<N;y++){let l=0;for(let i=0;i<N;i++)l+=255-m.data[(y*N+i)*4];if(y){const f=l-prev;sum+=f;sq+=f*f}prev=l}const val=sq-sum*sum/N;if(val>top){top=val;best=deg}}
+ const [out,ox]=canv(W,H);spin(ox,[W,H],best,a,W,H);return out;
+}
+function freeRead(c,ex,signal){
+ const go=async()=>{
+  const w=await engine(),list=[];
+  const base=clean(c);
+  // 크기와 방법을 바꿔 두 번 읽고, 서로 다르면 헷갈린다고 알려 준다
+  for(const [mode,size] of [['11',1080],['6',1300]]){
+   if(signal.aborted)return {codes:[]};
+   const z=size/Math.max(base.width,base.height),[g,q]=canv(Math.round(base.width*z),Math.round(base.height*z));q.drawImage(base,0,0,g.width,g.height);
+   await w.setParameters({tessedit_pageseg_mode:mode});
+   list.push(...words((await w.recognize(g)).data));
+  }
+  return {codes:fit(list,ex)};
+ };
+ return twBusy=twBusy.catch(()=>{}).then(go);
+}
 async function askText(src,W,H,whole){
  asking=true;document.body.classList.add('ask');wake();
  const s=Math.min(W,H),w=whole?W:s,h=whole?H:s,z=Math.min(1,1400/Math.max(w,h)),c=document.createElement('canvas');
@@ -391,7 +464,7 @@ async function askText(src,W,H,whole){
  for(let n=0;n<12;n++){const l=(await readOnce(c,c.width,c.height,n)).filter(x=>x&&x.trim());if(l.length){closeChk();return l.forEach(x=>{x=x.trim();seen.set(x,Date.now());add(x)})}if(!asking)return}
  const my=ctl=new AbortController(),ex=st.rows.filter(x=>(x.s||'QR')==='QR').slice(-3).map(x=>x.c.slice(0,200));
  try{
-  const a=await sample.json(`The photo shows a label whose QR code could not be scanned. Read the code printed as text (serial, item or box number) so that it can replace the scan.
+  const a=!sample?await freeRead(c,ex,my.signal):await sample.json(`The photo shows a label whose QR code could not be scanned. Read the code printed as text (serial, item or box number) so that it can replace the scan.
 Rules:
 - Copy exactly what is printed, character by character. Never guess, complete or correct a character. Keep leading zeros, letter case, spaces and hyphens.
 - Look carefully at look-alikes: 0/O/D, 1/I/L, 5/S, 8/B, 2/Z, 6/G.
@@ -428,7 +501,7 @@ $('tb').onclick=e=>{const i=+e.target.dataset.del;if(!i)return;st.rows=st.rows.f
 $('man').onsubmit=e=>{e.preventDefault();wake();const c=$('code').value.trim();$('code').value='';if(c)add(c,'직접 입력');$('code').focus()};
 $('photo').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;wake();
  try{const im=new Image();im.src=URL.createObjectURL(f);await im.decode();let l=[];for(let n=0;n<24&&!l.length;n++)l=(await readOnce(im,im.width,im.height,n)).filter(Boolean);
- l.length?l.forEach(c=>add(c.trim())):sample?await askText(im,im.width,im.height,true):say('사진에서 QR을 찾지 못했어요','더 가까이, 선명하게 찍어 주세요')}catch{say('사진을 열지 못했어요','다시 찍어 주세요')}};
+ l.length?l.forEach(c=>add(c.trim())):canRead()?await askText(im,im.width,im.height,true):say('사진에서 QR을 찾지 못했어요','더 가까이, 선명하게 찍어 주세요')}catch{say('사진을 열지 못했어요','다시 찍어 주세요')}};
 $('uniq').checked=st.uniq;$('bar').checked=st.bar;$('bar').onchange=e=>{st.bar=e.target.checked;keep();setup()};$('snd').checked=st.snd;$('fname').value=st.name;
 $('uniq').onchange=e=>{st.uniq=e.target.checked;keep()};$('snd').onchange=e=>{st.snd=e.target.checked;keep()};$('fname').oninput=e=>{st.name=e.target.value;keep()};
 $('dl').onclick=download;
