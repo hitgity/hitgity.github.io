@@ -132,8 +132,8 @@ const LAYERS = {
   all() {
     const S = D.stable, F = Object.fromEntries(C.funds.rows), go = l => () => pick(l), sw = S ? (S.total[0] - S.total[2]) / 100 : 0;
     const R = [{ n: '주식펀드', f: F['전체 주식'], s: 830700, sn: '미국 시가총액', t: C.funds.week, src: 1 }, { n: '금 펀드', f: F['금·귀금속'], s: 0, t: C.funds.week }, { n: '스테이블코인', f: sw, s: S ? S.total[0] / 100 : 0, sn: '발행량', t: '최근 1주 발행량 변화', go: go('coin') },
-      { n: '비트코인 ETF', f: C.crypto.etf.week, s: 0, t: `${C.crypto.etf.asof} 1주. 올해 누계 ${eok(C.crypto.etf.year)}` , go: go('coin') }, { n: '신흥국 주식', f: F['신흥국 주식'], s: 0, t: C.funds.week }, { n: '채권펀드', f: F['전체 채권'], s: 0, t: C.funds.week },
-      { n: '단기자금(MMF)', f: F['단기자금(MMF)'], s: (D.mmf?.value || 8.08) * 1e4, sn: '미국 잔액', t: C.funds.week }, { n: 'NFT', f: 0, s: C.crypto.nft.week, sn: '주간 거래액', v: num(C.crypto.nft.week * 1e4, 0) + '만 달러', t: `${C.crypto.nft.asof}. 거래액 ${sgn(C.crypto.nft.chg, 1)}%, 거래 건수 ${sgn(C.crypto.nft.tx, 1)}%`, go: go('coin') },
+      { n: '비트코인 ETF', f: C.crypto.etf.week, s: 0, t: `${C.crypto.etf.asof} 1주. 올해 누계 ${seok(C.crypto.etf.year)} 달러` , go: go('coin') }, { n: '신흥국 주식', f: F['신흥국 주식'], s: 0, t: C.funds.week }, { n: '채권펀드', f: F['전체 채권'], s: 0, t: C.funds.week },
+      { n: '단기자금(MMF)', f: F['단기자금(MMF)'], s: (C.mmf?.value || 8.08) * 1e4, sn: '미국 잔액', t: C.funds.week }, { n: 'NFT', f: 0, s: C.crypto.nft.week, sn: '주간 거래액', v: num(C.crypto.nft.week * 1e4, 0) + '만 달러', t: `${C.crypto.nft.asof}. 거래액 ${sgn(C.crypto.nft.chg, 1)}%, 거래 건수 ${sgn(C.crypto.nft.tx, 1)}%`, go: go('coin') },
       ...(D.poly?.top100 ? [{ n: '예측시장', f: 0, s: D.poly.top100 / 1e8, sn: '하루 거래액', v: num(D.poly.top100 / 1e4, 0) + '만 달러', t: '폴리마켓 거래 상위 100개 시장, 24시간', go: go('coin') }] : [])];
     R.forEach(r => { r.r = r.s ? size(r.s) : .06; r.v ??= seok(r.f); }); const o = orbit(R, '자금 이동'), mx = Math.max(...R.map(r => Math.abs(r.f)));
     const srt = R.slice().sort((a, b) => b.f - a.f), top = srt[0], bot = srt.at(-1), L = D.liq, lq = L?.length > 4 ? L.at(-1)[1] - L.at(-5)[1] : null;
@@ -223,11 +223,24 @@ function fan({ f, n }) {
   [['hi80', '80%'], ['hi50', '50%'], ['lo50', '50%'], ['lo80', '80%']].forEach(([k]) => s.append(S('text', { x: W - m.r + 6, y: y(b[k]) + 4, class: 'ax' + (k.endsWith('80') ? ' hot' : '') }, b[k] >= 1e4 ? num(Math.round(b[k] / 100) * 100, 0) : num(b[k], n[2]))));
   s.append(S('text', { x: m.l, y: 14, class: 'ax' }, '최근 45일')); s.append(S('text', { x: x(d0) + 6, y: 14, class: 'ax' }, '앞으로 4주')); box.replaceChildren(s);
 }
+/* 3D를 못 그리는 기기: 같은 내용을 평면으로 */
+function flat(L) {
+  const box = $('#chart'), W = box.clientWidth, H = box.clientHeight, S = (t, at, x) => { const e = document.createElementNS('http://www.w3.org/2000/svg', t); for (const k in at) e.setAttribute(k, at[k]); if (x != null) e.textContent = x; return e; };
+  const mid = L.view ? L.view[1] : 0, wrap = o => ((o - mid + 540) % 360) - 180, P = q => L.cons ? [W / 2 + q.x * W * .37, H * .46 + q.z * H * .34] : [W / 2 + wrap(q[1]) / 360 * W * .98, H * .52 - q[0] / 180 * H * .98];
+  const s = S('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': '자금 흐름 평면 지도. 같은 내용이 아래 목록에 있습니다.' });
+  if (!L.cons && LAND) { const g = S('g', { fill: '#4b5870' }); for (let i = 0; i < LAND.length; i += 6) { const [x, y] = P([LAND[i + 1], LAND[i]]); g.append(S('circle', { cx: x.toFixed(1), cy: y.toFixed(1), r: 1 })); } s.append(g); }
+  for (const a of L.arcs) { let [x1, y1] = P(a.A || a.a), [x2, y2] = P(a.B || a.b); if (a.dir < 0) [x1, y1, x2, y2] = [x2, y2, x1, y1]; const d = `M${x1} ${y1}Q${(x1 + x2) / 2} ${Math.min(y1, y2) - Math.abs(x1 - x2) * .22 - 8} ${x2} ${y2}`, w = Math.max(1.2, a.w * 420);
+    s.append(S('path', { d, fill: 'none', stroke: a.col, 'stroke-width': w, 'stroke-opacity': .3 }), S('path', { d, fill: 'none', stroke: a.col, 'stroke-width': w, 'stroke-linecap': 'round', 'stroke-dasharray': '14 60', class: 'flow' })); }
+  const used = []; for (const p of L.pins.slice().sort((a, b) => b.pr - a.pr)) { const [x, y] = P(p.pos || [p.lat, p.lon]), r = p.pos ? p.r * W * .3 : 4; s.append(S('circle', { cx: x, cy: y, r, fill: p.col || '#e8ebf0' }));
+    const t = p.n + (p.v ? ' ' + p.v : ''), w = t.length * 9, X = Math.max(w / 2, Math.min(W - w / 2, x)), b = [X - w / 2, y + r + 2, X + w / 2, y + r + 18]; if (used.some(u => b[0] < u[2] && b[2] > u[0] && b[1] < u[3] && b[3] > u[1])) continue; used.push(b); s.append(S('text', { x: X, y: y + r + 15, 'text-anchor': 'middle', class: 'ax lab' }, t)); }
+  box.replaceChildren(s);
+}
+let LAND = null;
 function pick(l) { stopPlay(); at = null; $('#time').value = $('#time').max; stamp(); layer = l; history.replaceState(null, '', '#' + layer); show(true); document.querySelector(`[data-l=${l}]`).scrollIntoView({ inline: 'center', block: 'nearest' }); }
 let consWas = null;
 function show(move) {
   const L = LAYERS[layer](), ch = layer === 'cast';
-  $('#chart').hidden = !ch; $('#globe').style.visibility = $('#labels').style.visibility = ch ? 'hidden' : ''; $('#pause').hidden = ch || !G; if (ch) L.chart ? fan(L.chart) : $('#chart').replaceChildren();
+  $('#chart').hidden = !ch && !!G; $('#globe').style.visibility = $('#labels').style.visibility = ch ? 'hidden' : ''; $('#pause').hidden = ch || !G; if (ch) L.chart ? fan(L.chart) : $('#chart').replaceChildren(); else if (!G) flat(L);
   if (G) { G.globe.visible = !L.cons; G.z = L.cons ? .92 : 1; G.cam.position.setLength(G.dist * G.z); G.lift(); if (consWas !== !!L.cons) { consWas = !!L.cons; G.arcs.forEach(a => a.mesh.visible = false); } }
   document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', b.dataset.l === layer));
   $('#head').textContent = L.head; $('#sub').textContent = L.sub; $('#note').textContent = L.note; $('#replay').hidden = !L.replay;
@@ -251,7 +264,7 @@ function strip() {
   const M = (k, n, u, d) => { const s = D.macro?.[k]; return s?.length > 1 ? [n, num(s.at(-1)[1], d) + u, null, `${s.at(-1)[0].slice(5).replace('-', '/')} 종가, 직전 ${sgn(s.at(-1)[1] - s.at(-2)[1], d)}`, s.map(x => x[1])] : null; };
   const krw = D.fx?.KRW?.series;
   $('#strip').replaceChildren(...[krw && ['원/달러', num(1 / krw.at(-1)[1], 1) + '원', null, new Date(krw.at(-1)[0] * 1000).toISOString().slice(5, 10).replace('-', '/') + ' 유럽중앙은행 고시', krw.map(x => 1 / x[1])], A('GOLD', '금(온스, 팍소스 골드)', 0), A('BTC', '비트코인', 0), M('us10', '미국 10년 금리', '%', 2), M('brent', '브렌트유 현물', '달러', 1), M('dollar', '달러 가치(연준 지수)', '', 1),
-    D.mmf && ['미국 단기 대기자금(MMF)', num(D.mmf.value, 2) + '조 달러', null, `${D.mmf.date} 기준`]].filter(Boolean).map(([n, v, c, t, s]) => { const d = el('div'); d.append(el('span', 'dim small', n), el('b', '', v)); const p = el('span', 'small dim', t); if (c != null) { p.prepend(el('span', c >= 0 ? 'c-in' : 'c-out', sgn(c, 2) + '% ')); } d.append(p); const g = spark(s, '#97a1b0'); if (g) d.append(g); return d; }));
+    C.mmf && ['미국 단기 대기자금(MMF)', num(C.mmf.value, 2) + '조 달러', null, `${C.mmf.date} 기준`]].filter(Boolean).map(([n, v, c, t, s]) => { const d = el('div'); d.append(el('span', 'dim small', n), el('b', '', v)); const p = el('span', 'small dim', t); if (c != null) { p.prepend(el('span', c >= 0 ? 'c-in' : 'c-out', sgn(c, 2) + '% ')); } d.append(p); const g = spark(s, '#97a1b0'); if (g) d.append(g); return d; }));
 }
 function bars(id, rows, div, d) {
   const mx = Math.max(...rows.map(r => r[1])), mn = div ? Math.min(0, ...rows.map(r => r[1])) : 0, x = v => (v - mn) / (mx - mn) * 100;
@@ -261,9 +274,9 @@ function rest() {
   $('#fundsub').textContent = `${C.funds.week}, 억 달러. 금색은 들어온 돈, 파란색은 나간 돈`; bars('#funds', C.funds.rows, true); bars('#caps', C.caps);
   $('#newssub').textContent = D.news?.length ? '주제별 한국어 기사, 1시간마다 확인' : '첫 자동 수집이 끝나면 여기에 기사가 나타납니다.';
   $('#news').replaceChildren(...(D.news || []).map(g => { const s = el('section'); s.append(el('h3', '', g.topic), ...g.items.map(i => { const a = el('a', '', i.title); a.href = safe(i.url); a.target = '_blank'; a.rel = 'noopener'; a.append(' ', el('small', '', i.src)); return a; })); return s; }));
-  const S = { kraken: ['환율·금·코인', '30분, 화면이 열려 있으면 실시간', '크라켄'], news: ['뉴스', '1시간', 'GDELT'], ecb: ['원·위안 등 환율', '영업일 1회', '유럽중앙은행'], fred: ['금리·유가·달러 가치', '영업일 1회, 며칠 늦음', '세인트루이스 연준'], mmf: ['단기 대기자금', '월 1회 자동, 12월 값은 직접 확인', '미국 금융조사국·자산운용협회'], llama: ['스테이블코인·탈중앙 거래소', '6시간', '디파이라마'], poly: ['예측시장 확률', '30분', '폴리마켓'], cot: ['선물 포지션', '주 1회', '미국 선물위원회'], liquidity: ['연준 순유동성', '주 1회', '세인트루이스 연준'], dvol: ['코인 옵션 변동성', '6시간', '데리비트'], predict: ['2주·4주 예측', '하루 1회', '자체 계산'], tic: ['국채 보유', '월 1회', '미 재무부'], portwatch: ['해협 통행', '매일 확인, 1~2주 늦음', 'IMF 포트워치'], comtrade: ['무역', '주 1회 확인, 연간 자료', '유엔 컴트레이드'] };
+  const S = { kraken: ['환율·금·코인', '30분, 화면이 열려 있으면 실시간', '크라켄'], news: ['뉴스', '1시간', 'GDELT'], ecb: ['원·위안 등 환율', '영업일 1회', '유럽중앙은행'], fred: ['금리·유가·달러 가치', '영업일 1회, 며칠 늦음', '세인트루이스 연준'], llama: ['스테이블코인·탈중앙 거래소', '6시간', '디파이라마'], poly: ['예측시장 확률', '30분', '폴리마켓'], cot: ['선물 포지션', '주 1회', '미국 선물위원회'], liquidity: ['연준 순유동성', '주 1회', '세인트루이스 연준'], dvol: ['코인 옵션 변동성', '6시간', '데리비트'], predict: ['2주·4주 예측', '하루 1회', '자체 계산'], tic: ['국채 보유', '월 1회', '미 재무부'], portwatch: ['해협 통행', '매일 확인, 1~2주 늦음', 'IMF 포트워치'], comtrade: ['무역', '주 1회 확인, 연간 자료', '유엔 컴트레이드'] };
   $('#status').replaceChildren(...Object.entries(S).map(([k, [n, f, src]]) => { const s = D.status?.[k] || {}, d = el('div'); d.append(el('span', '', n), el('span', 'dim', `${f} · ${src} · ` + (s.at ? `${kst(s.at)} 수집` : '아직 자동 수집 전') + (s.ok === false ? ' · 최근 수집 실패, 이전 값 표시' : ''))); return d; }),
-    (() => { const d = el('div'); d.append(el('span', '', '펀드·ETF·NFT·시가총액, 위험 등급, 시나리오'), el('span', 'dim', `자동 아님 · ${C.checked} 확인 · 로이터·LSEG, 위키백과, 각 보도`)); return d; })());
+    (() => { const d = el('div'); d.append(el('span', '', '펀드·MMF·ETF·NFT·시가총액, 위험 등급, 시나리오'), el('span', 'dim', `자동 아님 · ${C.checked} 확인 · 로이터·LSEG, 위키백과, 각 보도`)); return d; })());
 }
 let sock = 'off';
 function fresh() {
@@ -306,7 +319,7 @@ function tv() {
 (async () => {
   try { [C] = await Promise.all([fetch('data/curated.json').then(r => r.json()), load(true)]); } catch { $('#fresh').textContent = '자료를 불러오지 못했습니다. 새로고침해 주세요.'; return; }
   if (LAYERS[location.hash.slice(1)]) layer = location.hash.slice(1);
-  try { initGlobe(await (await fetch('vendor/land.json')).json()); } catch (e) { G = null; console.error(e); $('#globe').textContent = ''; $('#legend').textContent = '이 기기에서는 3D를 그릴 수 없어 목록으로 보여 줍니다.'; $('#pause').hidden = true; }
-  slider(); show(true); strip(); rest(); fresh(); connect(); new ResizeObserver(() => layer === 'cast' && show()).observe($('.stage')); setInterval(() => load(false), 3e5); setInterval(fresh, 6e4);
+  try { LAND = await (await fetch('vendor/land.json')).json(); initGlobe(LAND); } catch (e) { G = null; console.error(e); $('#globe').textContent = ''; $('#pause').hidden = true; }
+  slider(); show(true); strip(); rest(); fresh(); connect(); new ResizeObserver(() => (layer === 'cast' || !G) && show()).observe($('.stage')); setInterval(() => load(false), 3e5); setInterval(fresh, 6e4);
   new IntersectionObserver((e, o) => { if (e[0].isIntersecting) { o.disconnect(); tv(); } }, { rootMargin: '300px' }).observe($('#tv'));
 })();

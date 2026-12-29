@@ -153,18 +153,12 @@ def comtrade(d):
     raise RuntimeError(f"보고한 나라가 적음({last})")
 
 
-def mmf(d):
-    """미국 금융조사국(OFR): 단기자금펀드 총자산. 월간. 이미 가진 값보다 새로울 때만 바꾼다."""
-    r = json.loads(get("https://data.financialresearch.gov/v1/series/timeseries?mnemonic=MMF-MMF_TOT_TOT-M"))
-    day, v = [x for x in r if x[1]][-1]; v = round(float(v) / 1e12, 2)
-    if not 4 < v < 20: raise RuntimeError(f"값이 이상함({v})")
-    if day > MANUAL_MMF["date"]: d["mmf"] = {"value": v, "date": day}
-    else: d["mmf"] = MANUAL_MMF
-
-
-MANUAL_MMF = {"value": 8.08, "date": "2026-12-23"}   # 미국 자산운용협회 발표를 사람이 확인한 값
 TOPICS = [("중동·호르무즈", "호르무즈|이란|중동|유조선|유가|이스라엘"), ("쿠바", "쿠바|아바나"), ("관세·무역", "관세|무역|수출|통상"), ("금리·부채", "금리|연준|국채|부채|환율|달러"),
           ("코인", "비트코인|코인|가상자산|이더리움|암호화폐"), ("증시·AI 투자", "증시|코스피|나스닥|뉴욕|반도체|AI|주가")]
+
+
+def tidy(t):
+    t = re.sub(r"\s+", " ", t).strip(); t = re.sub(r"\s+([,.…·!?%\])）」』])", r"\1", t); return re.sub(r"([\[(（「『·])\s+", r"\1", re.sub(r"(\d)\.\s(\d)", r"\1.\2", t))
 
 
 def news(d):
@@ -173,7 +167,7 @@ def news(d):
     u = "https://api.gdeltproject.org/api/v2/doc/doc?" + urllib.parse.urlencode({"query": q, "mode": "artlist", "maxrecords": 200, "format": "json", "timespan": "1d", "sort": "datedesc"})
     L = json.loads(get(u, tries=5, wait=20) or "{}").get("articles", []); out = {n: [] for n, _ in TOPICS}; seen = set()
     for a in L:
-        t = " ".join(a["title"].split()); key = re.sub(r"\W", "", t)[:14]
+        t = tidy(a["title"]); key = re.sub(r"\W", "", t)[:14]
         if key in seen or not a["url"].startswith("http"): continue
         n = next((n for n, w in TOPICS if re.search(w, t)), None)
         if n and len(out[n]) < 4: seen.add(key); out[n].append({"title": t[:120], "url": a["url"], "src": a.get("domain", ""), "t": a.get("seendate", "")})
@@ -277,7 +271,7 @@ def predict(d):
                 f.write(json.dumps({"ver": forecast.VER, "k": k, "day": v["day"], "last": v["last"], "h": {h: [q["lo80"], q["hi80"], q["mid"]] for h, q in v["h"].items()}}) + "\n")
 
 
-JOBS = [("kraken", kraken, 0), ("poly", poly, 0.4), ("llama", llama, 5), ("dvol", dvol, 5), ("cot", cot, 20), ("liquidity", liquidity, 20), ("predict", predict, 22), ("news", news, 0.9), ("ecb", ecb, 5), ("fred", fred, 11), ("mmf", mmf, 40), ("tic", tic, 20),
+JOBS = [("kraken", kraken, 0), ("poly", poly, 0.4), ("llama", llama, 5), ("dvol", dvol, 5), ("cot", cot, 20), ("liquidity", liquidity, 20), ("predict", predict, 22), ("news", news, 0.9), ("ecb", ecb, 5), ("fred", fred, 11), ("tic", tic, 20),
         ("portwatch", portwatch, 20), ("comtrade", comtrade, 24 * 7)]
 
 
@@ -305,7 +299,7 @@ def main():
                     if k != "status": d[k] = trial[k]
             s.update(ok=False, msg=f"{type(e).__name__}: {e}"[:160])
         print(name, s.get("ok"), s.get("msg", ""))
-    d["updated"] = iso
+    d["updated"] = iso; d.pop("mmf", None); st.pop("mmf", None)   # 단기자금 잔액은 자동 수집을 허용하는 곳이 없어 curated.json에서 읽는다
     with open(PATH + ".tmp", "w", encoding="utf-8") as f: json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
     os.replace(PATH + ".tmp", PATH)
     # 누적 기록: 달마다 파일 하나, 실행마다 한 줄
