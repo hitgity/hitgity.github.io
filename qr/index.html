@@ -105,6 +105,7 @@ body.dim #chk{position:fixed;z-index:8;left:16px;right:16px;top:150px;background
  <label class="chk"><input type="checkbox" id="snd" checked>찍을 때 소리 내기 (새 코드 띡, 중복 삐용)</label>
  <label for="rest" class="small">이 시간 동안 찍은 코드가 없으면 카메라 쉬기</label>
  <select id="rest"><option value="1">1분</option><option value="2">2분</option><option value="5">5분</option><option value="0">쉬지 않음</option></select>
+ <p id="info" class="small"></p>
  </details>
  <form id="man" class="row" style="flex-wrap:nowrap">
   <input type="text" id="code" aria-label="코드 직접 입력" placeholder="직접 입력 또는 USB 스캐너" autocomplete="off">
@@ -298,7 +299,40 @@ function grab(src,W,H,[part,size,,soft]){
  cv.width=Math.round(w*z);cv.height=Math.round(h*z);cx.filter=soft?`blur(${soft}px)`:'none';cx.imageSmoothingQuality='high';
  cx.drawImage(src,(W-w)/2,(H-h)/2,w,h,0,0,cv.width,cv.height);
 }
+/* 강한 엔진(ZXing C++ 웹어셈블리)을 먼저 쓴다. 못 받으면 ZBar, 그것도 안 되면 위의 기본 엔진을 쓴다 */
+let strong=null,engineName='기본';
+const script=u=>new Promise((ok,no)=>{const e=document.createElement('script');e.src=u;e.crossOrigin='anonymous';e.onload=ok;e.onerror=no;document.head.append(e)});
+const ZF={code_128:'Code128',code_39:'Code39',code_93:'Code93',codabar:'Codabar',ean_13:'EAN-13',ean_8:'EAN-8',itf:'ITF',upc_a:'UPC-A',upc_e:'UPC-E'};
+(async()=>{
+ const blank=new ImageData(64,64);blank.data.fill(255);
+ for(const [name,url,make] of [
+  ['ZXing 강력','https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js',()=>{
+   const o={tryHarder:true,tryRotate:true,tryInvert:true,tryDownscale:true,maxNumberOfSymbols:8};
+   return async d=>(await ZXingWASM.readBarcodes(d,{...o,formats:['QRCode','MicroQRCode','DataMatrix',...(st.bar?D1.map(f=>ZF[f]):[])]})).filter(x=>x.isValid!==false).map(x=>x.text)}],
+  ['ZBar','https://cdn.jsdelivr.net/npm/@undecaf/zbar-wasm@0.11.0/dist/index.js',()=>async d=>(await zbarWasm.scanImageData(d)).filter(x=>st.bar||/QR/i.test(x.typeName)).map(x=>x.decode())]]){
+  try{await script(url);const f=make();await f(blank);strong=f;engineName=name;break}catch(e){console.warn(name,e)}
+ }
+ info();
+})();
+function info(){const t=stream?.getVideoTracks()[0],q=t?.getSettings()||{};$('info').textContent=`인식 엔진: ${engineName}${det?' + 브라우저':''}`+(t?` · ${t.label||'카메라'} · ${q.width}x${q.height} · 초당 ${Math.round(q.frameRate||0)}장`:'')}
+// 명암을 펴고 테두리를 살린다: 옅은 인쇄와 약한 초점 흐림용. r=흐림 크기, k=세기
+function sharpen(r,k){
+ const w=cv.width,h=cv.height,a=boost(cx.getImageData(0,0,w,h));cx.putImageData(a,0,0);
+ const c=document.createElement('canvas'),x=c.getContext('2d');c.width=Math.max(1,Math.round(w/r/1.6));c.height=Math.max(1,Math.round(h/r/1.6));x.imageSmoothingQuality='high';x.drawImage(cv,0,0,c.width,c.height);cx.imageSmoothingQuality='high';cx.drawImage(c,0,0,w,h);
+ const b=cx.getImageData(0,0,w,h).data,p=a.data;for(let i=0;i<p.length;i+=4)p[i]=p[i+1]=p[i+2]=p[i]+k*(p[i]-b[i]);
+ return a;
+}
+// [가운데 비율(0=전체), 크기, 테두리 살리기 크기]. 전체 화면 원본이 가장 잘 읽혀서 절반은 그것으로 읽는다
+const SPLAN=[[0,2400,0],[1,480,3],[0,2400,0],[.5,540,6],[0,2400,0],[1,900,3]];
 async function readOnce(src,W,H,n){
+ if(strong){
+  const [part,size,r]=SPLAN[n%SPLAN.length];grab(src,W,H,[part,size,0,0]);
+  const d=r?sharpen(r,3):cx.getImageData(0,0,cv.width,cv.height);
+  try{const l=await strong(d);if(l.length||!det||n%3)return l}catch(e){console.warn(e);strong=null;engineName='기본';info()}
+ }
+ return readBasic(src,W,H,n);
+}
+async function readBasic(src,W,H,n){
  const plan=PLAN[n%PLAN.length],lap=Math.floor(n/PLAN.length);grab(src,W,H,plan);
  if(det){try{const l=await readBD();if(l.length)return l}catch{det=null}}
  const J=window.jsQR,Z=window.ZXing;if(!J&&!Z)return [];
@@ -333,29 +367,33 @@ async function loop(id){
    const l=(await readOnce(v,v.videoWidth,v.videoHeight,n)).filter(x=>x&&x.trim());
    if(!on||id!==run)return;
    if(l.length){best=n;okList=l;lastOk=now;got(l)}
-   wait=Math.max(now-lastOk>10000?220:110,(performance.now()-t)*1.5);
+   const cost=performance.now()-t;wait=now-lastOk<15000?Math.max(45,cost*(strong?.8:1)):Math.max(150,cost*2);
   }
   $('tip').hidden=Date.now()-lastOk<5000;
   if(st.rest&&now-lastAdd>st.rest*6e4){stop(`${st.rest}분 동안 찍은 코드가 없어서 카메라를 쉬게 했어요. 화면을 누르면 바로 이어서 찍어요.`);$('go').textContent='이어서 찍기';resting=true;return}
  }catch(e){console.error(e)}
  setTimeout(()=>loop(id),wait);
 }
+let lensTried=false,autoLens=false;
 async function start(){
  wake();$('go').disabled=true;$('msg').textContent='카메라를 켜는 중이에요. 허용을 눌러 주세요.';
  try{
   if(!navigator.mediaDevices?.getUserMedia)throw {name:'NotAllowedError'};
   stream?.getTracks().forEach(t=>{t.onended=null;t.stop()});
-  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{...(camId?{deviceId:{exact:camId}}:{facingMode:{ideal:'environment'}}),width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:15,max:20}}});
+  stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{...(camId?{deviceId:{exact:camId}}:{facingMode:{ideal:'environment'}}),width:{ideal:1920},height:{ideal:1080},frameRate:{ideal:30}}});
   const tr=stream.getVideoTracks()[0];
   tr.onended=()=>{stop('카메라 연결이 끊겼어요. 다시 켜 주세요.')};
   v.srcObject=stream;v.hidden=$('frame').hidden=$('off').hidden=false;$('idle').hidden=true;await v.play();
   const cap=tr.getCapabilities?.()||{};$('torch').hidden=!cap.torch;$('zoom').hidden=!(cap.zoom?.max>=2);big=false;$('zoom').textContent='2배 확대';lastOk=Date.now();
   if(cap.focusMode?.includes?.('continuous'))tr.applyConstraints({advanced:[{focusMode:'continuous'}]}).catch(()=>{});
   const cs=(await navigator.mediaDevices.enumerateDevices()).filter(d=>d.kind==='videoinput'),cur=tr.getSettings().deviceId;
+  // 아이폰 기본 렌즈는 가까이서 초점이 안 맞는다. 접사로 자동 전환되는 묶음 카메라가 있으면 그것을 쓴다
+  if(!lensTried){lensTried=true;const m=cs.find(d=>/triple|트리플/i.test(d.label))||cs.find(d=>/dual\s*wide|듀얼\s*와이드/i.test(d.label));if(!camId&&m&&m.deviceId!==cur){camId=m.deviceId;autoLens=true;return start()}}
   $('cams').hidden=cs.length<2;$('cams').replaceChildren(...cs.map((d,k)=>new Option(d.label||'카메라 '+(k+1),d.deviceId,false,d.deviceId===cur)));
-  stay();on=true;resting=false;$('go').textContent='카메라 켜기';$('dim').hidden=false;lastAdd=Date.now();base=null;okList=[];tries=0;loop(++run);ocrShow();
-  setTimeout(()=>{if(on&&!det&&!window.jsQR&&!window.ZXing)say('QR 인식 기능을 불러오지 못했어요','인터넷 연결을 확인하고 새로고침해 주세요')},6000);
+  stay();on=true;resting=false;$('go').textContent='카메라 켜기';$('dim').hidden=false;lastAdd=Date.now();base=null;okList=[];tries=0;loop(++run);ocrShow();info();
+  setTimeout(()=>{if(on&&!det&&!strong&&!window.jsQR&&!window.ZXing)say('QR 인식 기능을 불러오지 못했어요','인터넷 연결을 확인하고 새로고침해 주세요')},6000);
  }catch(e){
+  if(autoLens&&camId){autoLens=false;camId='';return start()}
   stop(e.name==='NotFoundError'?'카메라를 찾지 못했어요. 카메라를 연결한 뒤 다시 켜 주세요.':e.name==='NotReadableError'?'다른 프로그램이 카메라를 쓰고 있어요. 닫고 다시 켜 주세요.':'여기서는 카메라를 쓸 수 없어요. 카카오톡 같은 앱 안에서 열었다면 Safari나 Chrome에서 다시 열어 주세요. 브라우저라면 카메라 권한을 허용해 주세요.');
   $('photoBox').hidden=false;
  }
@@ -493,7 +531,7 @@ $('val').onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();$(
 
 /* ---------- 버튼 ---------- */
 $('go').onclick=start;$('off').onclick=()=>stop('카메라를 껐어요. 목록은 그대로 있어요.');
-$('cams').onchange=e=>{camId=e.target.value;start()};
+$('cams').onchange=e=>{autoLens=false;camId=e.target.value;start()};
 $('zoom').onclick=()=>{big=!big;$('zoom').textContent=big?'원래 크기':'2배 확대';stream.getVideoTracks()[0].applyConstraints({advanced:[{zoom:big?2:1}]}).catch(()=>{})};
 let lit=false;$('torch').onclick=()=>{lit=!lit;stream.getVideoTracks()[0].applyConstraints({advanced:[{torch:lit}]}).catch(()=>{})};
 $('undo').onclick=()=>{const i=st.hist.pop(),k=st.rows.findIndex(r=>r.i===i);if(k<0)return draw();const r=st.rows[k];if(--r.n<1)st.rows.splice(k,1);hit=0;say(r.c,'취소했어요');changed()};
